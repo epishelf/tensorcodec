@@ -114,3 +114,61 @@ def test_file_like_reference_cycles_are_collectable(tensorcodec, videos):
     gc.collect()
     assert reference() is None
     assert source_reference() is None
+
+
+def _ffprobe_frames(path, stream_index):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", str(stream_index), "-show_frames",
+         "-show_entries", "frame=pts,duration,key_frame", "-of", "json", str(path)],
+        capture_output=True, text=True, check=True,
+    )  # fmt: skip
+    return json.loads(out.stdout)["frames"]
+
+
+@pytest.mark.parametrize("case", ["cfr", "vfr", "offset", "bframes"])
+def test_array_mappings_match_json_mappings(tensorcodec, videos, case):
+    video = videos[case]
+    frames = _ffprobe_frames(video.path, video.stream_index or 0)
+    arrays = {
+        "pts": np.array([f["pts"] for f in frames], np.int64),
+        "duration": np.array([f["duration"] for f in frames], np.int64),
+        "key_frame": np.array([f["key_frame"] for f in frames], bool),
+    }
+    open_ = lambda m: tensorcodec.decoders.VideoDecoder(
+        video.path, stream_index=video.stream_index, custom_frame_mappings=m
+    )
+    with open_(json.dumps({"frames": frames})) as by_json, open_(arrays) as by_arrays:
+        assert by_json.metadata == by_arrays.metadata
+        n = len(by_json)
+        indices = [n - 1, 0, n // 2, 0]
+        a, b = by_json.get_frames_at(indices), by_arrays.get_frames_at(indices)
+        np.testing.assert_array_equal(a.data, b.data)
+        np.testing.assert_array_equal(a.pts_seconds, b.pts_seconds)
+        times = [float(t) + 1e-6 for t in a.pts_seconds]
+        np.testing.assert_array_equal(
+            by_json.get_frames_played_at(times).data, by_arrays.get_frames_played_at(times).data
+        )
+
+
+def test_array_mappings_are_validated(tensorcodec, videos):
+    path = videos["cfr"].path
+    good = {"pts": np.arange(12) * 100, "duration": np.full(12, 100), "key_frame": np.arange(12) == 0}
+    for bad in (
+        {**good, "pts": good["pts"][::-1]},  # out of PTS order
+        {**good, "duration": good["duration"][:5]},  # unequal lengths
+        {**good, "pts": good["pts"].astype(float)},  # not integers
+        {k: v for k, v in good.items() if k != "key_frame"},  # missing
+    ):
+        with pytest.raises(ValueError, match="custom_frame_mappings"):
+            tensorcodec.decoders.VideoDecoder(path, custom_frame_mappings=bad)
+
+
+def test_long_array_mappings_open_without_per_frame_parsing(tensorcodec, videos):
+    import time
+
+    n = 30 * 3600  # one hour at 30 fps; only the first frames exist, opening reads the map alone
+    big = {"pts": np.arange(n) * 100, "duration": np.full(n, 100), "key_frame": np.arange(n) % 60 == 0}
+    started = time.perf_counter()
+    dec = tensorcodec.decoders.VideoDecoder(videos["cfr"].path, custom_frame_mappings=big)
+    assert len(dec) == n and time.perf_counter() - started < 1.0
+    dec.close()

@@ -4,9 +4,9 @@ import json
 import math
 import numbers
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from fractions import Fraction
-from itertools import pairwise
 from threading import RLock
 
 import numpy as np
@@ -180,31 +180,45 @@ class VideoDecoder(_Decoder):
             if custom_frame_mappings is not None:
                 self._mappings = self._read_mappings(custom_frame_mappings)
             elif seek_mode == "exact":
-                self._mappings = self._native.scan()
+                self._mappings = self._scanned(self._native.scan())
             self._set_metadata(header, container_duration)
         except BaseException:
             self._native.close()
             raise
 
     def _read_mappings(self, source):
+        """Frame mappings as (pts, duration, key_frame) arrays in the stream's time base: JSON text, bytes or a file
+        (ffprobe's ``frames`` entries), or a mapping of three equal-length arrays ``pts``, ``duration``, ``key_frame``
+        (no per-frame parsing)."""
         try:
-            data = json.load(source) if hasattr(source, "read") else json.loads(source)
-            frames = data["frames"]
-            if not frames:
+            if isinstance(source, Mapping):
+                pts, durations, keys = (np.asarray(source[k]) for k in ("pts", "duration", "key_frame"))
+                if not all(a.ndim == 1 for a in (pts, durations, keys)) or not len(pts) == len(durations) == len(keys):
+                    raise ValueError("pts, duration and key_frame must be equal-length vectors")
+                if pts.dtype.kind not in "iu" or durations.dtype.kind not in "iu" or keys.dtype.kind not in "biu":
+                    raise ValueError("pts and duration must be integers, key_frame boolean or integer")
+            else:
+                data = json.load(source) if hasattr(source, "read") else json.loads(source)
+                frames = data["frames"]
+                pts = np.array([int(f.get("pts", f.get("pkt_pts"))) for f in frames], np.int64)
+                durations = np.array([int(f.get("duration", f.get("pkt_duration"))) for f in frames], np.int64)
+                keys = np.array([bool(f["key_frame"]) for f in frames], bool)
+            if not len(pts):
                 raise ValueError("empty frame mappings")
-            result = [
-                (
-                    int(f.get("pts", f.get("pkt_pts"))),
-                    int(f.get("duration", f.get("pkt_duration"))),
-                    bool(f["key_frame"]),
-                )
-                for f in frames
-            ]
-            if any(a[0] > b[0] for a, b in pairwise(result)):
+            pts, durations, keys = pts.astype(np.int64), durations.astype(np.int64), keys.astype(bool)
+            if np.any(pts[1:] < pts[:-1]):
                 raise ValueError("frame mappings must be in PTS order")
-            return result
+            return pts, durations, keys
         except (KeyError, TypeError, ValueError) as error:
-            raise ValueError("invalid custom_frame_mappings JSON") from error
+            raise ValueError("invalid custom_frame_mappings") from error
+
+    @staticmethod
+    def _scanned(frames):
+        """The native scan's (pts, duration, key) tuples as arrays."""
+        if not frames:
+            return np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0, bool)
+        pts, durations, keys = zip(*frames)
+        return np.array(pts, np.int64), np.array(durations, np.int64), np.array(keys, bool)
 
     def _seconds(self, pts):
         # Match FFmpeg/TorchCodec's multiply-then-divide conversion.
@@ -212,23 +226,22 @@ class VideoDecoder(_Decoder):
 
     def _set_metadata(self, header, container_duration):
         if self._mappings is not None:
-            if not self._mappings:
+            pts, durations, keys = self._mappings
+            if not len(pts):
                 raise ValueError("video contains no frames")
-            begin_pts = min(f[0] for f in self._mappings)
-            end_pts = max(f[0] + f[1] for f in self._mappings)
+            begin_pts = int(pts.min())
+            end_pts = int((pts + durations).max())
             begin = self._seconds(begin_pts)
             end = self._seconds(end_pts)
             duration = self._seconds(end_pts - begin_pts)
-            count = len(self._mappings)
+            count = len(pts)
             content = (begin, end, count)
             average_fps = count / duration if duration > 0 else None
-            self._pts = np.array([self._seconds(f[0]) for f in self._mappings])
-            self._key_pts = []
-            key = self._mappings[0][0]
-            for pts, _, is_key in self._mappings:
-                if is_key:
-                    key = pts
-                self._key_pts.append(key)
+            # Match FFmpeg/TorchCodec's multiply-then-divide conversion, element by element.
+            self._pts = pts.astype(np.float64) * self._time_base.numerator / self._time_base.denominator
+            # Each frame's nearest key frame at or before it (the first frame counts as one).
+            latest = np.maximum.accumulate(np.where(keys, np.arange(len(pts)), 0))
+            self._key_pts = pts[latest]
         elif self._seek_mode == "timestamp":
             begin = header["begin_stream_seconds_from_header"]
             duration = header["duration_seconds_from_header"]
@@ -282,7 +295,8 @@ class VideoDecoder(_Decoder):
 
     def _targets(self, indices):
         if self._mappings is not None:
-            return [(self._mappings[i][0], self._key_pts[i]) for i in indices]
+            pts = self._mappings[0]
+            return [(int(pts[i]), int(self._key_pts[i])) for i in indices]
         return [
             (
                 int(
@@ -427,7 +441,7 @@ class VideoDecoder(_Decoder):
     def _get_key_frame_indices(self):
         if self._mappings is None:
             raise RuntimeError("exact scan is required")
-        return [i for i, frame in enumerate(self._mappings) if frame[2]]
+        return np.flatnonzero(self._mappings[2]).tolist()
 
 
 class AudioDecoder(_Decoder):

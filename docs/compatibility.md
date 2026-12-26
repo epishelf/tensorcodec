@@ -11,7 +11,8 @@ FFmpeg; arrays are returned as NumPy instead of torch.Tensor.
 - `tensorcodec.decoders.VideoDecoder`: constructor, `len`, integer/slice indexing,
   `get_frame_at`, `get_frames_at`, `get_frames_in_range`, `get_frame_played_at`,
   `get_frames_played_at`, `get_frames_played_in_range`, metadata, stream_index.
-  Also `get_all_frames`, FPS resampling and custom JSON frame mappings.
+  Also `get_all_frames`, FPS resampling and custom JSON frame mappings. TensorCodec also accepts the mappings
+  as `pts`, `duration` and `key_frame` arrays (an extension; TorchCodec takes JSON).
 - `tensorcodec.decoders.AudioDecoder`: constructor, metadata, stream_index,
   `get_all_samples`, `get_samples_played_in_range`, resampling and channel mixing.
 - NumPy uint8, uint16 or float32 video and float32 audio; float64 batch timestamps/durations.
