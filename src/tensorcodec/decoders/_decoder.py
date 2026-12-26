@@ -238,7 +238,10 @@ class VideoDecoder(_Decoder):
             if not len(pts):
                 raise ValueError("video contains no frames")
             begin_pts = int(pts.min())
-            if float(np.abs(pts).max()) + float(np.abs(durations).max()) < 2.0**62:
+            extreme = max(
+                abs(int(pts.min())), abs(int(pts.max())), abs(int(durations.min())), abs(int(durations.max()))
+            )
+            if extreme < 2**62:  # Python integers: abs(INT64_MIN) does not fit int64
                 end_pts = int((pts + durations).max())
             else:  # an int64 sum could wrap: exact integers
                 end_pts = max(int(p) + int(d) for p, d in zip(pts.tolist(), durations.tolist()))

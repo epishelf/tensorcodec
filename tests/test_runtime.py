@@ -179,8 +179,15 @@ def test_mapping_bounds_and_end_without_overflow(tensorcodec, videos):
     big = {"pts": np.array([0, 2**63 - 4096]), "duration": np.array([100, 8192]), "key_frame": np.array([1, 0])}
     with tensorcodec.decoders.VideoDecoder(path, custom_frame_mappings=big) as dec:
         assert dec.metadata.end_stream_seconds > 1e15  # the exact end, not a wrapped one
+    low = {"pts": np.array([-(2**63), 0]), "duration": np.array([-1, 100]), "key_frame": np.array([True, False])}
+    with tensorcodec.decoders.VideoDecoder(path, custom_frame_mappings=low) as dec:
+        assert dec.metadata.end_stream_seconds == pytest.approx(0.1)  # INT64_MIN does not defeat the guard
     as_json = json.dumps({"frames": [{"pts": 0, "duration": 2**63, "key_frame": 1}]})
-    unsigned = {"pts": np.array([2**64 - 1, 0], np.uint64), "duration": np.ones(2, np.uint64), "key_frame": np.ones(2)}
+    unsigned = {
+        "pts": np.array([2**64 - 1, 0], np.uint64),
+        "duration": np.ones(2, np.uint64),
+        "key_frame": np.ones(2, bool),
+    }
     for bad in (as_json, unsigned):
         with pytest.raises(ValueError, match="custom_frame_mappings"):
             tensorcodec.decoders.VideoDecoder(path, custom_frame_mappings=bad)
