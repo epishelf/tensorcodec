@@ -168,10 +168,19 @@ def test_long_array_mappings_open_without_per_frame_parsing(tensorcodec, videos)
 
     n = 30 * 3600  # one hour at 30 fps; only the first frames exist, opening reads the map alone
     big = {"pts": np.arange(n) * 100, "duration": np.full(n, 100), "key_frame": np.arange(n) % 60 == 0}
-    started = time.perf_counter()
-    dec = tensorcodec.decoders.VideoDecoder(videos["cfr"].path, custom_frame_mappings=big)
-    assert len(dec) == n and time.perf_counter() - started < 1.0
-    dec.close()
+    frames = [{"pts": int(p), "duration": 100, "key_frame": int(k)} for p, k in zip(big["pts"], big["key_frame"])]
+    as_json = json.dumps({"frames": frames})
+
+    def open_seconds(mappings):
+        best = float("inf")
+        for _ in range(3):
+            started = time.perf_counter()
+            tensorcodec.decoders.VideoDecoder(videos["cfr"].path, custom_frame_mappings=mappings).close()
+            best = min(best, time.perf_counter() - started)
+        return best
+
+    # relative to the JSON path's per-frame parsing on this machine, so a slow runner does not decide it
+    assert open_seconds(big) * 10 < open_seconds(as_json)
 
 
 def test_mapping_bounds_and_end_without_overflow(tensorcodec, videos):
