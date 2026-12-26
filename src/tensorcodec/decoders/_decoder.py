@@ -11,6 +11,8 @@ from threading import RLock
 
 import numpy as np
 
+_INT64 = np.iinfo(np.int64)
+
 from tensorcodec._frame import AudioSamples, Frame, FrameBatch
 from tensorcodec._metadata import AudioStreamMetadata, VideoStreamMetadata
 from tensorcodec.transforms import _pipeline
@@ -197,11 +199,17 @@ class VideoDecoder(_Decoder):
                     raise ValueError("pts, duration and key_frame must be equal-length vectors")
                 if pts.dtype.kind not in "iu" or durations.dtype.kind not in "iu" or keys.dtype.kind not in "biu":
                     raise ValueError("pts and duration must be integers, key_frame boolean or integer")
+                for values in (pts, durations):
+                    if len(values) and (int(values.max()) > _INT64.max or int(values.min()) < _INT64.min):
+                        raise ValueError("pts and duration must fit in int64")
             else:
                 data = json.load(source) if hasattr(source, "read") else json.loads(source)
                 frames = data["frames"]
-                pts = np.array([int(f.get("pts", f.get("pkt_pts"))) for f in frames], np.int64)
-                durations = np.array([int(f.get("duration", f.get("pkt_duration"))) for f in frames], np.int64)
+                try:  # values outside int64 are refused, as TorchCodec does
+                    pts = np.array([int(f.get("pts", f.get("pkt_pts"))) for f in frames], np.int64)
+                    durations = np.array([int(f.get("duration", f.get("pkt_duration"))) for f in frames], np.int64)
+                except OverflowError as error:
+                    raise ValueError("pts and duration must fit in int64") from error
                 keys = np.array([bool(f["key_frame"]) for f in frames], bool)
             if not len(pts):
                 raise ValueError("empty frame mappings")
@@ -230,7 +238,10 @@ class VideoDecoder(_Decoder):
             if not len(pts):
                 raise ValueError("video contains no frames")
             begin_pts = int(pts.min())
-            end_pts = int((pts + durations).max())
+            if float(np.abs(pts).max()) + float(np.abs(durations).max()) < 2.0**62:
+                end_pts = int((pts + durations).max())
+            else:  # an int64 sum could wrap: exact integers
+                end_pts = max(int(p) + int(d) for p, d in zip(pts.tolist(), durations.tolist()))
             begin = self._seconds(begin_pts)
             end = self._seconds(end_pts)
             duration = self._seconds(end_pts - begin_pts)
