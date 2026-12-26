@@ -163,9 +163,12 @@ See the [compatibility contract](docs/compatibility.md) and
   Elsewhere only image codecs work; to build video/audio from source, install
   `tensorcodec-av==<same version>` ([external FFmpeg](docs/system_ffmpeg.md)). musl and
   free-threaded CPython cannot be told apart by markers, so there use `pip install --no-deps tensorcodec numpy opencv-python-headless`.
-- **Exact seeking:** scans packet timestamps when opening the decoder. Incorrect
-  container keyframe flags can produce corrupt frames; repaired input or corrected
-  frame mappings are needed in that case.
+- **Exact seeking:** scans packet timestamps when opening the decoder, unless
+  `custom_frame_mappings` gives them: ffprobe-style JSON, or (TensorCodec only) a
+  mapping of equal-length `pts`, `duration` and `key_frame` arrays in the stream's
+  time base, which opens without per-frame parsing. Incorrect container keyframe
+  flags can produce corrupt frames; repaired input or corrected frame mappings are
+  needed in that case.
 - **Audio ranges:** decode from the beginning, so late ranges can be expensive.
 - **Video conversion:** no HDR-to-SDR tone mapping or native YUV-plane output.
   Reflected and non-right-angle display matrices are unsupported.
